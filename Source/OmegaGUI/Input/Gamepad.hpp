@@ -44,6 +44,7 @@ namespace OmegaGUI
 		std::mutex m_mutexHid;
 		std::vector<std::unique_ptr<stHidDevice>> m_aHidDevices;
 		stGamepadState m_stHidState;
+		bool m_bPreferHid = false;
 		bool m_bInitialized = false;
 	};
 }

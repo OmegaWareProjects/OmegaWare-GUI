@@ -6,6 +6,7 @@
 #include <hidsdi.h>
 #include <hidpi.h>
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -58,7 +59,7 @@ namespace OmegaGUI
 			Set(EGamepadButton::DPadLeft, byHat == 5 || byHat == 6 || byHat == 7);
 		}
 
-		[[nodiscard]] bool ParseSonyReport(EHidKind eKind, const std::uint8_t* pReport, std::size_t uLength, float flDeadzone, float flTriggerThreshold, stGamepadState& rState)
+		[[nodiscard]] bool ParseSonyReport(EHidKind eKind, bool bBluetooth, const std::uint8_t* pReport, std::size_t uLength, float flDeadzone, float flTriggerThreshold, stGamepadState& rState)
 		{
 			if (uLength < 10)
 				return false;
@@ -68,7 +69,7 @@ namespace OmegaGUI
 			std::size_t uTriggers = 8;
 			if (eKind == EHidKind::DualSense)
 			{
-				if (pReport[0] == 0x01 && uLength >= 64)
+				if (pReport[0] == 0x01 && uLength >= 64 && !bBluetooth)
 				{
 					uTriggers = 5;
 					uButtons = 8;
@@ -136,6 +137,7 @@ namespace OmegaGUI
 		OVERLAPPED stOverlapped{};
 		std::vector<std::uint8_t> aBuffer;
 		EHidKind eKind = EHidKind::DualShock4;
+		bool bBluetooth = false;
 		bool bPending = false;
 		bool bFailed = false;
 
@@ -164,6 +166,15 @@ namespace OmegaGUI
 			return false;
 		}
 	};
+
+	namespace
+	{
+		[[nodiscard]] bool HasInput(const stGamepadState& rState)
+		{
+			return std::ranges::any_of(rState.aButtons, [](bool bDown) { return bDown; }) ||
+				rState.vecLeftStick.x != 0.f || rState.vecLeftStick.y != 0.f || rState.vecRightStick.x != 0.f || rState.vecRightStick.y != 0.f;
+		}
+	}
 
 	clGamepadManager::clGamepadManager() = default;
 
@@ -269,11 +280,25 @@ namespace OmegaGUI
 
 	stGamepadState clGamepadManager::Poll()
 	{
-		stGamepadState stState;
-		if (PollXInput(stState))
-			return stState;
-		std::scoped_lock lockHid(m_mutexHid);
-		return m_stHidState;
+		stGamepadState stXInput;
+		const bool bXInput = PollXInput(stXInput);
+		stGamepadState stHid;
+		{
+			std::scoped_lock lockHid(m_mutexHid);
+			stHid = m_stHidState;
+		}
+		if (!bXInput)
+			return stHid;
+		if (!stHid.bConnected)
+			return stXInput;
+
+		const bool bXInputActive = HasInput(stXInput);
+		const bool bHidActive = HasInput(stHid);
+		if (bHidActive && !bXInputActive)
+			m_bPreferHid = true;
+		else if (bXInputActive && !bHidActive)
+			m_bPreferHid = false;
+		return m_bPreferHid ? stHid : stXInput;
 	}
 
 	void clGamepadManager::SetRumble(float flLow, float flHigh)
@@ -344,6 +369,13 @@ namespace OmegaGUI
 			pDevice->hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			pDevice->aBuffer.resize(uReportLength);
 			pDevice->eKind = *optKind;
+			pDevice->bBluetooth = strPath.find(L"{00001124-0000-1000-8000-00805f9b34fb}") != std::wstring::npos;
+			if (pDevice->bBluetooth)
+			{
+				std::array<std::uint8_t, 41> aFeature{};
+				aFeature[0] = pDevice->eKind == EHidKind::DualSense ? 0x05 : 0x02;
+				HidD_GetFeature(hFile, aFeature.data(), pDevice->eKind == EHidKind::DualSense ? 41 : 37);
+			}
 			if (pDevice->IssueRead())
 			{
 				std::scoped_lock lockHid(m_mutexHid);
@@ -391,7 +423,7 @@ namespace OmegaGUI
 			if (GetOverlappedResult(pDevice->hFile, &pDevice->stOverlapped, &uRead, FALSE))
 			{
 				stGamepadState stParsed;
-				if (ParseSonyReport(pDevice->eKind, pDevice->aBuffer.data(), uRead, flStickDeadzone, flTriggerThreshold, stParsed))
+				if (ParseSonyReport(pDevice->eKind, pDevice->bBluetooth, pDevice->aBuffer.data(), uRead, flStickDeadzone, flTriggerThreshold, stParsed))
 				{
 					std::scoped_lock lockHid(m_mutexHid);
 					m_stHidState = stParsed;

@@ -225,6 +225,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 		pHost->BeginFrame(aClearColor);
 		OmegaGUI::NewFrame();
 		DemoFrame(stCamera);
+		OmegaGUI::ControllerLegend();
 		OmegaGUI::EndFrame();
 		OmegaGUI::RenderWorld({});
 		OmegaGUI::Render();
